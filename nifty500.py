@@ -1,18 +1,29 @@
 """
 NIFTY 500 WEEKLY MACD SCANNER — what this script does
 ======================================================
-Indian-market twin of us500.py (same signal logic, kept as a separate copy).
-Signal scanner only: it does NOT place trades. It reads NSE symbols from column B
-of the "NSE 500" tab, computes indicators from Yahoo Finance (.NS) prices and
-writes the results to E:O (market cap + Rank in A only once a month).
+WHAT IT DOES (in one paragraph)
+  Every weekend run, it scans all Nifty 500 stocks listed in column B of the
+  "NSE 500" tab and writes, per stock: price, returns, volatility, % from ATH,
+  weekly MACD (12,24,3) signal, swing structure (HH/HL), a plain Action
+  (BUY / WATCH / AVOID / EXIT…) and a Data check. Prices come from NSE's
+  official data (via nse_data.py) and every value is cross-checked against
+  Yahoo Finance. Signal scanner only — it does NOT place trades.
+  Indian-market twin of us500.py (same signal logic, kept as a separate copy).
+
+HOW TO RUN
+  python3 nifty500.py                 normal weekly run (Saturday/Sunday is ideal)
+  python3 nifty500.py --mcap          also force a market-cap + Rank refresh
+  N500_LIMIT=10 python3 nifty500.py   test on the first 10 stocks only
 
 FLOW
-  1. Read tickers from column B
-  2. Download prices in batches of 50 (full history)
-  3. Missing ticker in batch → individual download, 3 retries
-  4. Compute metrics per ticker
-  5. Write each batch to the sheet before the next one starts
-     (Sheets rate-limit errors → wait 15/30/45/60s and retry)
+  1. Read tickers from column B; compare with NSE's official Nifty 500 list
+  2. Bring the local NSE price copy up to date (nse_data.py) — ~15 s weekly
+  3. Download Yahoo prices in batches of 50 (missing ticker → individual retry)
+  4. Per stock: compute every column from NSE AND from Yahoo, write NSE's value,
+     and put the agreement result in column P
+  5. Write each batch to the sheet (rate-limit errors → wait 15/30/45/60s, retry)
+  6. Read the sheet back and confirm it holds exactly what was computed
+  7. Monthly: refresh market cap + Rank; always: update the status box Q1:R6
 
 COLUMNS WRITTEN
   A  Rank             by market cap, 1 = largest (rows are not re-sorted)
@@ -29,6 +40,23 @@ COLUMNS WRITTEN
   M  MACD Signal      label below
   N  Higher Highs     weekly swing-structure label
   O  Action           combined decision from M + N (see bottom)
+  P  Data check       NSE vs Yahoo agreement for this row (see DATA SOURCES)
+
+DATA SOURCES — NSE official data first, Yahoo as the independent check (nse_data.py)
+  • Every column F:O is computed TWICE, from NSE and from Yahoo, with identical code
+  • Prices: adjusted for splits/bonuses, NOT dividends (same basis as NSE and broker charts)
+  • NSE value is written; column P says whether Yahoo agrees:
+      ✅ NSE ✓ Yahoo            both agree within tolerance
+      ✅ NSE · <explanation>    differ for a known, harmless reason (e.g. Yahoo pre-adjusted a bonus)
+      ⚠️ <column> NSE vs Yahoo  real disagreement — NSE (official) value written; check before acting
+      ℹ️ Yahoo used / only      NSE unusable for this stock: demerger in the window (NSE gives no
+                                adjustment), bond rows mixed into NSE history (PFC, IRFC, REC…),
+                                or not on NSE yet. ℹ️ NSE only = Yahoo has no data (e.g. BAGMANE)
+  • % from ATH: higher of NSE's 3-year high and Yahoo's full-history high (Yahoo bad prints
+    above 1.75× surrounding closes ignored — e.g. IOC/CANBK/CESC 2005 spikes)
+  • Local NSE copy: data/nse_cache.pkl (git-ignored). First run ~5–6 min, weekly runs ~1.5 min
+  • After writing, the sheet is read back and compared with what was computed (status R5)
+  • NSE unreachable → Yahoo is used for every stock and the run still completes
 
 AUTOMATIC — nothing to remember, just run `python3 nifty500.py` every week
   • Market cap (E) + Rank (A): refreshed automatically on the first run of each
@@ -38,7 +66,7 @@ AUTOMATIC — nothing to remember, just run `python3 nifty500.py` every week
   • Index changes: every run downloads NSE's official Nifty 500 list and
     compares it with column B. Result is shown in the terminal (big banner at
     the end if it changed) and in the sheet, cell R3.
-  • Status box Q1:R4 — last market-cap refresh, list check, last run.
+  • Status box Q1:R6 — market-cap refresh, list check, last run, data check, NSE data date.
   • Test mode: `N500_LIMIT=10 python3 nifty500.py` → first 10 stocks only
 
 TICKER LIST
@@ -109,6 +137,8 @@ import io
 import urllib.request
 import ssl
 
+import nse_data   # NSE official data layer (same folder)
+
 # ── Config ─────────────────────────────────────────────────────────────────────
 CREDS_PATH = r'/Users/gagankumarchavan/Documents/API Cred/noble-aquifer-437514-k4-a50658fe7247.json'
 SPREADSHEET_KEY = "1eK9hzfu6LvIhWCg1D1tVN5YOnYtTwJGJ5B451TjNqek"
@@ -130,7 +160,18 @@ COL_MACD_DIFF = 12   # L  Weekly MACD
 COL_SIGNAL = 13      # M  MACD Signal
 COL_HH = 14          # N  Higher Highs (swing-structure filter)
 COL_ACTION = 15      # O  Action (combines M + N into one decision)
-# E:O must stay contiguous — one row is written as a single 11-cell range
+COL_CHECK = 16       # P  Data check (NSE vs Yahoo)
+# E:P must stay contiguous — one row is written as a single 12-cell range
+
+ATH_SPIKE = 1.75     # Yahoo daily high > 1.75× surrounding closes = bad print, ignored for ATH
+# NSE-vs-Yahoo tolerances: (kind, tolerance). 'abs' = absolute units, 'rel' = fraction
+CHECK_TOL = {
+    'price': ('rel', 0.001), 'chg': ('abs', 0.05), 'r1y': ('abs', 0.2), 'rvol': ('rel', 0.03),
+    'rwk': ('abs', 0.1), 'rath': ('abs', 0.2), 'rmacd': ('macd', 0.01),
+    'rsig': ('eq', None), 'rhh': ('eq', None), 'act': ('eq', None),
+}
+CHECK_NAMES = {'price': 'Price', 'chg': '1-Day', 'r1y': '1Y', 'rvol': 'Vol', 'rwk': 'Week',
+               'rath': 'ATH', 'rmacd': 'MACD', 'rsig': 'Signal', 'rhh': 'Structure', 'act': 'Action'}
 
 MACD_FAST = 12
 MACD_SLOW = 24
@@ -152,7 +193,7 @@ NSE_LIST_URL = "https://archives.nseindia.com/content/indices/ind_nifty500list.c
 # Status box in the sheet (Q:R) — the script keeps it up to date, nothing to remember
 STATUS_LABEL_COL = 17   # Q
 STATUS_VALUE_COL = 18   # R
-STATUS_ROWS = {'mcap': 2, 'index': 3, 'run': 4}   # rows 2–4; row 1 is the box title
+STATUS_ROWS = {'mcap': 2, 'index': 3, 'run': 4, 'check': 5, 'nse': 6}   # row 1 is the box title
 WRITE_MAX_RETRIES = 5         # retries if Google Sheets returns a rate-limit / server error
 
 
@@ -268,12 +309,19 @@ def _col(df, label, ticker, multi):
 
 
 def _split(df, ticker, multi):
-    """(adj_close, high, low, close) from a downloaded frame; adj_close None if unusable."""
-    adj = _col(df, 'Adj Close', ticker, multi)
-    if adj is None:
-        adj = _col(df, 'Close', ticker, multi)
-    return (adj, _col(df, 'High', ticker, multi), _col(df, 'Low', ticker, multi),
-            _col(df, 'Close', ticker, multi))
+    """
+    (close, high, low, close) adjusted for splits/bonuses but NOT dividends — the same
+    basis as NSE and broker charts. Yahoo's NSE-holiday placeholder rows (volume 0) dropped.
+    """
+    close = _col(df, 'Close', ticker, multi)
+    high, low = _col(df, 'High', ticker, multi), _col(df, 'Low', ticker, multi)
+    vol = _col(df, 'Volume', ticker, multi)
+    if close is None:
+        return None, None, None, None
+    if vol is not None:
+        dead = vol[vol == 0].index
+        close, high, low = (x[~x.index.isin(dead)] if x is not None else None for x in (close, high, low))
+    return close, high, low, close
 
 
 def get_price_data(batch_df, ticker, batch_tickers, symbol):
@@ -511,6 +559,66 @@ def compute_metrics(prices_all, highs, lows, closes, completed_fri):
     return r1y, rvol, rwk, rath, rmacd, rsig, rhh
 
 
+def robust_ath_high(highs, closes):
+    """(highest daily high, its date), ignoring bad prints: a high more than ATH_SPIKE×
+    the median close of the surrounding ~21 trading days (e.g. Yahoo's 2005 IOC/CANBK spikes)."""
+    if highs is None or closes is None or not len(highs):
+        return None, None
+    med = closes.rolling(21, center=True, min_periods=5).median().reindex(highs.index)
+    ok = highs[(highs <= ATH_SPIKE * med) | med.isna()]
+    if ok.empty:
+        return None, None
+    return float(ok.max()), ok.idxmax()
+
+
+def metrics_from(closes, highs, lows, ath_high, completed_fri):
+    """All sheet columns F:O from one price source, as a dict."""
+    r1y, rvol, rwk, _, rmacd, rsig, rhh = compute_metrics(closes, highs, lows, closes, completed_fri)
+    price, chg = price_and_change(closes)
+    rath = round((float(closes.iloc[-1]) / ath_high - 1) * 100, 2) if ath_high else ''
+    return {'price': price, 'chg': chg, 'r1y': r1y, 'rvol': rvol, 'rwk': rwk, 'rath': rath,
+            'rmacd': rmacd, 'rsig': rsig, 'rhh': rhh, 'act': action_status(rsig, rhh)}
+
+
+def compare_sources(a, b, skip=()):
+    """Differences between NSE (a) and Yahoo (b) beyond CHECK_TOL, as short strings."""
+    diffs = []
+    price = to_number(a.get('price')) or 0
+    for k, (kind, tol) in CHECK_TOL.items():
+        if k in skip:
+            continue
+        va, vb = a.get(k, ''), b.get(k, '')
+        if va == '' and vb == '':
+            continue
+        if kind == 'eq':
+            if str(va) != str(vb):
+                diffs.append(f"{CHECK_NAMES[k]} {va or '–'} vs {vb or '–'}")
+            continue
+        na, nb = to_number(va), to_number(vb)
+        if na is None or nb is None:
+            diffs.append(f"{CHECK_NAMES[k]} {va or '–'} vs {vb or '–'}")
+            continue
+        if kind == 'abs':
+            bad = abs(na - nb) > tol
+        elif kind == 'rel':
+            bad = abs(na - nb) > tol * max(abs(na), 1e-9)
+        else:   # MACD: 1% of the value, or 0.05% of the share price when MACD is near zero
+            bad = abs(na - nb) > max(tol * abs(na), 0.0005 * price)
+        if bad:
+            diffs.append(f"{CHECK_NAMES[k]} {va} vs {vb}")
+    return diffs
+
+
+def same_cell(written, intended):
+    """True when a value read back from the sheet equals what we meant to write."""
+    if intended in ('', None):
+        return str(written).strip() == ''
+    a, b = to_number(written), to_number(intended)
+    if a is not None and b is not None:
+        return abs(a - b) <= 1e-6 * max(1.0, abs(b))
+    return str(written).strip() == str(intended).strip()
+
+
 # ── Google Sheets Setup ────────────────────────────────────────────────────────
 scope = ["https://spreadsheets.google.com/feeds", "https://www.googleapis.com/auth/drive"]
 creds = Credentials.from_service_account_file(CREDS_PATH, scopes=scope)
@@ -537,6 +645,7 @@ ensure_header(COL_MACD_DIFF, 'Weekly MACD')
 ensure_header(COL_SIGNAL, 'MACD Signal')
 ensure_header(COL_HH, 'Higher Highs')
 ensure_header(COL_ACTION, 'Action')
+ensure_header(COL_CHECK, 'Data check')
 
 # ── Read stock rows ────────────────────────────────────────────────────────────
 all_rows = sheet.get_all_values()
@@ -599,7 +708,17 @@ def write_batch(updates, b_num):
     return False
 
 
-# ── Main loop: download batch → compute → write batch → next ───────────────────
+# ── NSE official data (main source) ────────────────────────────────────────────
+print("\n🏛️  NSE official data")
+nse_cache = nse_data.update_cache([s['symbol'] for s in stocks])
+nse_latest = nse_cache['nse_latest'] if nse_cache else None
+if nse_latest and nse_latest < completed_fri - timedelta(days=3):
+    print(f"   ⚠️  NSE data only runs to {nse_latest} — the completed week may not be in it yet")
+counts = {'✅': 0, 'ℹ️': 0, '⚠️': 0, 'NO DATA': 0}
+sources = {'NSE': 0, 'Yahoo': 0}
+intended = {}                  # row_num → the 12 values meant for E:P (for the read-back check)
+
+# ── Main loop: Yahoo batch → NSE + Yahoo metrics → compare → write batch ───────
 failed_writes = []
 mcaps = dict(existing_mcap)   # row_num → market cap; refreshed values replace these
 mcap_lookups = 0
@@ -624,18 +743,79 @@ for b_start in range(0, len(stocks), BATCH_SIZE):
 
     for item in batch:
         symbol, ticker, row_num = item['symbol'], item['ticker'], item['row']
-        r1y = rvol = rwk = rath = rmacd = rsig = rhh = ''
-        rprice = rchg = ''
         rmcap = existing_mcap.get(row_num, '')   # kept unless refreshed below
-        ract = 'NO DATA'
+        out = {k: '' for k in CHECK_TOL}
+        out['act'], check, src = 'NO DATA', 'NO DATA', ''
         try:
-            prices, highs, lows, closes = get_price_data(batch_df, ticker, batch_tickers, symbol)
-            if prices is None or prices.empty:
-                print(f"   ⚠️  {symbol:8}: no usable price data")
-            else:
-                r1y, rvol, rwk, rath, rmacd, rsig, rhh = compute_metrics(prices, highs, lows, closes, completed_fri)
-                ract = action_status(rsig, rhh)
-                rprice, rchg = price_and_change(closes)
+            y_close, y_high, y_low, _ = get_price_data(batch_df, ticker, batch_tickers, symbol)
+            if y_close is not None and y_close.empty:
+                y_close = None
+            n_df, n_info = (nse_data.adjusted_frame(nse_cache, symbol) if nse_cache
+                            else (None, {'ok': False, 'reason': 'NSE unavailable',
+                                         'upcoming': [], 'demerger': None}))
+            if n_df is not None and len(n_df) < 2:
+                n_df = None
+            if y_close is not None and n_df is not None:     # same last day on both sides
+                cut = n_df.index.max()
+                y_close, y_high, y_low = (x[x.index <= cut] if x is not None else None
+                                          for x in (y_close, y_high, y_low))
+            if y_close is not None and (y_high is None or y_low is None):
+                y_close = None                               # incomplete Yahoo data → NSE only
+
+            y_ath, y_ath_day = robust_ath_high(y_high, y_close) if y_close is not None else (None, None)
+            n_ath = float(n_df['high'].max()) if n_df is not None else None
+            ath = max([v for v in (y_ath, n_ath) if v] or [0]) or None
+
+            def nse_metrics():
+                d, inf = nse_data.adjusted_frame(nse_cache, symbol)
+                return metrics_from(d['close'], d['high'], d['low'], n_ath, completed_fri), inf
+
+            y = metrics_from(y_close, y_high, y_low, y_ath, completed_fri) if y_close is not None else None
+            n = metrics_from(n_df['close'], n_df['high'], n_df['low'], n_ath, completed_fri) if n_df is not None else None
+
+            if n and y:
+                # ATH can only be cross-checked when Yahoo's ATH falls inside NSE's 3-year window
+                skip = () if (y_ath_day is not None and y_ath_day >= n_df.index.min()) else ('rath',)
+                diffs = compare_sources(n, y, skip)
+                if diffs:                                  # maybe a new split/bonus → refresh once
+                    nse_data.refresh_corporate_actions(nse_cache, [symbol])
+                    n, n_info = nse_metrics()
+                    diffs = compare_sources(n, y, skip)
+                explained = ''
+                if diffs and all(d.startswith('ATH ') for d in diffs):   # only the ATH differs
+                    if y_ath_day is not None and y_ath_day not in n_df.index:
+                        explained = (f"✅ NSE ✓ Yahoo · ATH from Yahoo's {y_ath_day.date()} session "
+                                     f"(not in NSE data)")
+                    elif n_info['rights']:
+                        explained = (f"✅ NSE ✓ Yahoo · ATH differs only by rights-issue adjustment "
+                                     f"(ex {n_info['rights'][-1]})")
+                if diffs and not explained and n_info['upcoming']:           # Yahoo adjusted before the ex-date?
+                    f = 1.0
+                    for _, _, fac, _ in n_info['upcoming']:
+                        f *= fac
+                    ratio = to_number(y['price']) / to_number(n['price'])
+                    if abs(ratio - f) < 0.01:
+                        kind, ex, _, purpose = n_info['upcoming'][0]
+                        explained = f"✅ NSE · Yahoo pre-adjusted for {purpose or kind} (ex {ex})"
+                if n_info['demerger']:
+                    out, src = y, 'Yahoo'
+                    check = f"ℹ️ Demerger ex {n_info['demerger']} – NSE unadjusted, Yahoo used"
+                elif not n_info['ok']:
+                    out, src = y, 'Yahoo'
+                    check = f"ℹ️ Yahoo used – {n_info['reason']}"
+                else:
+                    out, src = n, 'NSE'
+                    check = explained or ('✅ NSE ✓ Yahoo' if not diffs else '⚠️ ' + '; '.join(diffs))
+            elif n:
+                out, src, check = n, 'NSE', 'ℹ️ NSE only – no Yahoo data'
+            elif y:
+                out, src, check = y, 'Yahoo', f"ℹ️ Yahoo only – {n_info['reason'] or 'not on NSE'}"
+
+            if src:                                        # % from ATH uses the blended high
+                close_now = to_number(out['price'])
+                out = dict(out, rath=round((close_now / ath - 1) * 100, 2) if ath and close_now else '')
+                sources[src] += 1
+
             if refresh_mcap:
                 mc = fetch_mcap(ticker)
                 mcap_lookups += 1
@@ -645,16 +825,23 @@ for b_start in range(0, len(stocks), BATCH_SIZE):
                     rmcap = mcaps[row_num] = mc
                 else:
                     mcap_failed.append(symbol)         # old value kept
-            if rprice != '':
-                print(f"   ✅ {symbol:8} | 1Y={str(r1y)+'%':>9}  Vol={str(rvol)+'%':>8}  "
-                      f"Wk={str(rwk)+'%':>7}  ATH={str(rath)+'%':>8}  MACD={str(rmacd):>10}  → {rsig} | {rhh} | {ract}")
+            if src:
+                print(f"   {check[:2]} {symbol:10} [{src:5}] 1Y={str(out['r1y'])+'%':>8} ATH={str(out['rath'])+'%':>8} "
+                      f"MACD={str(out['rmacd']):>9} → {out['rsig']} | {out['rhh']} | {out['act']}"
+                      + ('' if check.startswith('✅ NSE ✓') else f"\n        ↳ {check}"))
+            else:
+                print(f"   ⚠️  {symbol:10}: no usable price data from NSE or Yahoo")
         except Exception as e:
-            print(f"   ❌ {symbol:8}: {e}")
+            print(f"   ❌ {symbol:10}: {e}")
+            check = f"⚠️ Error: {e}"[:200]
 
+        counts[next((k for k in ('✅', 'ℹ️', '⚠️') if check.startswith(k)), 'NO DATA')] += 1
+        values = [rmcap, out['price'], out['chg'], out['r1y'], out['rvol'], out['rwk'], out['rath'],
+                  out['rmacd'], out['rsig'], out['rhh'], out['act'], check]
+        intended[row_num] = values
         start_cell = gspread.utils.rowcol_to_a1(row_num, COL_MCAP)
-        end_cell = gspread.utils.rowcol_to_a1(row_num, COL_ACTION)
-        batch_updates.append({'range': f"{start_cell}:{end_cell}",
-                              'values': [[rmcap, rprice, rchg, r1y, rvol, rwk, rath, rmacd, rsig, rhh, ract]]})
+        end_cell = gspread.utils.rowcol_to_a1(row_num, COL_CHECK)
+        batch_updates.append({'range': f"{start_cell}:{end_cell}", 'values': [values]})
 
     # Write this batch now, before downloading the next one
     if not write_batch(batch_updates, b_num):
@@ -669,6 +856,35 @@ if failed_writes:
     print(f"\n🔁 Retrying {len(failed_writes)} rows that failed to write...")
     time.sleep(60)
     write_batch(failed_writes, 'retry')
+
+if nse_cache:
+    nse_data.save_cache(nse_cache)     # keeps any corporate actions refreshed during the run
+
+# ── Read-back: is what's in the sheet exactly what we computed? ────────────────
+readback_msg = ''
+if intended:
+    first_row, last_row = min(intended), max(intended)
+    rng = f"{gspread.utils.rowcol_to_a1(first_row, COL_MCAP)}:{gspread.utils.rowcol_to_a1(last_row, COL_CHECK)}"
+    try:
+        got = sheet.get(rng, value_render_option='UNFORMATTED_VALUE')
+        bad_rows = []
+        for r, vals in intended.items():
+            row = got[r - first_row] if r - first_row < len(got) else []
+            row = list(row) + [''] * (len(vals) - len(row))
+            if not all(same_cell(w, v) for w, v in zip(row, vals)):
+                bad_rows.append(r)
+        if bad_rows:
+            print(f"\n🔁 Read-back: {len(bad_rows)} rows differ from what was computed — rewriting them")
+            write_batch([{'range': f"{gspread.utils.rowcol_to_a1(r, COL_MCAP)}:"
+                                   f"{gspread.utils.rowcol_to_a1(r, COL_CHECK)}", 'values': [intended[r]]}
+                         for r in bad_rows], 'rewrite')
+            readback_msg = f" · read-back: {len(bad_rows)} rows rewritten"
+        else:
+            readback_msg = f" · read-back: all {len(intended)} rows ✓"
+        print(f"\n🔍 Sheet read-back{readback_msg.split(':', 1)[1]}")
+    except Exception as e:
+        readback_msg = f" · read-back failed ({e})"
+        print(f"\n⚠️  Sheet read-back failed: {e}")
 
 # ── Refresh Rank (column A) by market cap — only on market-cap refresh runs ─────
 if refresh_mcap and mcaps and not TEST_LIMIT:   # Rank needs the full list
@@ -686,8 +902,18 @@ status = [
     {'range': gspread.utils.rowcol_to_a1(STATUS_ROWS['mcap'], STATUS_LABEL_COL), 'values': [['Market cap & Rank last refreshed']]},
     {'range': gspread.utils.rowcol_to_a1(STATUS_ROWS['index'], STATUS_LABEL_COL), 'values': [['Nifty 500 list check']]},
     {'range': gspread.utils.rowcol_to_a1(STATUS_ROWS['run'], STATUS_LABEL_COL), 'values': [['Last run']]},
+    {'range': gspread.utils.rowcol_to_a1(STATUS_ROWS['check'], STATUS_LABEL_COL), 'values': [['Data check (NSE vs Yahoo)']]},
+    {'range': gspread.utils.rowcol_to_a1(STATUS_ROWS['nse'], STATUS_LABEL_COL), 'values': [['NSE official data']]},
     {'range': status_cell('index'), 'values': [[index_msg]]},
 ]
+check_msg = (f"{date.today().isoformat()} — ✅ {counts['✅']} match · ℹ️ {counts['ℹ️']} one source · "
+             f"⚠️ {counts['⚠️']} differ · NO DATA {counts['NO DATA']} | written from NSE {sources['NSE']}, "
+             f"Yahoo {sources['Yahoo']}{readback_msg}")
+nse_msg = (f"Up to {nse_latest} · {len(nse_cache['stocks'])} stocks in local copy" if nse_cache
+           else f"⚠️ NSE unreachable on {date.today().isoformat()} — Yahoo used for every stock")
+if not TEST_LIMIT:
+    status += [{'range': status_cell('check'), 'values': [[check_msg]]},
+               {'range': status_cell('nse'), 'values': [[nse_msg]]}]
 if not TEST_LIMIT:
     status.append({'range': status_cell('run'),
                    'values': [[f"{date.today().isoformat()} — weeks up to {completed_fri}, {len(stocks)} stocks"]]})
@@ -697,6 +923,8 @@ if refresh_mcap and not TEST_LIMIT:
 write_batch(status, 'status')
 
 print(f"\n✅ Done! {len(stocks)} stocks processed in '{WORKSHEET_NAME}'.")
+print(f"   Data check: {check_msg.split(' — ', 1)[1]}")
+print(f"   NSE: {nse_msg}")
 if refresh_mcap:
     print(f"   Market cap refreshed for {mcap_lookups - len(mcap_failed)}/{mcap_lookups} stocks"
           f"{'' if TEST_LIMIT else '; Rank updated'}.")
