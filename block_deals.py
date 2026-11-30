@@ -59,6 +59,9 @@ SCANNER_SPREADSHEET = "1eK9hzfu6LvIhWCg1D1tVN5YOnYtTwJGJ5B451TjNqek"  # NSE 500 
 SCANNER_TAB = "NSE 500"
 NSE_BLOCK_URL = "https://archives.nseindia.com/content/equities/block.csv"
 
+MIN_DEALS_FOR_PROFILE = 5       # an investor needs this many block buys to get a profile row
+FOLLOW_TOP_N = 10               # follow list = latest buys of the top-N institutions
+FOLLOW_DAYS = 60                # … made in the last N days
 MIN_DEALS_FOR_LEADERBOARD = 8     # an institution needs this many separate deals to be ranked
 IST = timezone(timedelta(hours=5, minutes=30))   # runs on GitHub (UTC) — always show India time
 RECENT_DAYS = 90                  # "most bought lately" window
@@ -355,6 +358,17 @@ def _norm_inst(name):
     return ' '.join(x if x in keep and x != 'LIFE' else x.title() for x in name.split())
 
 
+def inst_key(client, ctype):
+    """Investor name for rankings: same house but different investor → kept apart
+    (Kotak Mahindra MF ≠ Kotak Mahindra Life ≠ Kotak Mahindra Bank)."""
+    base = _norm_inst(client)
+    if ctype == MF and not base.endswith('MF'):
+        return base + ' MF'
+    if ctype == INS and 'Life' not in base and 'Insurance' not in base:
+        return base + ' Life/Ins'
+    return base
+
+
 def dashboard_tables(data):
     """Everything the dashboard shows, from the enriched rows."""
     skip = ('Internal / group transfer', 'Broker-to-broker swap')
@@ -379,7 +393,7 @@ def dashboard_tables(data):
         return sorted(rows, key=lambda x: -(x[4] if x[4] != '' else -999))
 
     by_type = score(per_deal(lambda r: r[8]), 3)
-    by_inst = score(per_deal(lambda r: _norm_inst(r[3]) if r[8] in INST + (BRK,) else None),
+    by_inst = score(per_deal(lambda r: inst_key(r[3], r[8]) if r[8] in INST + (BRK,) else None),
                     MIN_DEALS_FOR_LEADERBOARD)
     by_deal = score(per_deal(lambda r: r[9]), 3)
 
@@ -405,7 +419,50 @@ def dashboard_tables(data):
     recent = sorted(([s, round(a['v']), len(a['n']), a['last'], a['r'][17], a['r'][20], a['r'][22]]
                      for s, a in agg.items()), key=lambda x: -x[1])
     inst_value = round(sum(r[7] for r in buys if r[8] in INST and r[7] != ''))
-    return by_type, by_inst, by_deal, monthly, recent, inst_value
+
+    # ── investor profiles: every named buyer with enough block buys ──────────────
+    # P&L is a PAPER figure: ₹ bought × return from entry (next-day close) to today,
+    # as if they still hold — exits below the disclosure limits are invisible.
+    prof = collections.defaultdict(lambda: {'deals': {}, 'types': collections.Counter()})
+    for r in buys:
+        name = inst_key(r[3], r[8])
+        p = prof[name]
+        p['types'][r[8]] += 1
+        d = p['deals'].setdefault((r[0], r[1]), {'v': 0.0, 'td': r[17], 'ex': r[20], 'sym': r[1], 'date': r[0]})
+        d['v'] += r[7] or 0
+    profiles = []
+    for name, p in prof.items():
+        ds = list(p['deals'].values())
+        if len(ds) < MIN_DEALS_FOR_PROFILE:
+            continue
+        val = sum(d['v'] for d in ds)
+        priced = [d for d in ds if d['td'] != '']
+        pv = sum(d['v'] for d in priced)
+        pnl = sum(d['v'] * d['td'] / 100 for d in priced)
+        vwr = round(pnl / pv * 100, 1) if pv else ''
+        best = max(priced, key=lambda d: d['td']) if priced else None
+        worst = min(priced, key=lambda d: d['td']) if priced else None
+        last = max(ds, key=lambda d: d['date'])
+        profiles.append([name, p['types'].most_common(1)[0][0], len(ds), len({d['sym'] for d in ds}),
+                         round(val), round(val / len(ds), 1), round(pnl), vwr,
+                         _beat([d['td'] for d in ds]), _beat([d['ex'] for d in ds]),
+                         f"{best['sym']} ({best['td']:+.0f}%)" if best else '',
+                         f"{worst['sym']} ({worst['td']:+.0f}%)" if worst else '',
+                         f"{last['date']} {last['sym']}"])
+    profiles.sort(key=lambda x: -x[6])
+    profitable = [[p[0], p[6], p[7], p[2]] for p in profiles][:15]            # by paper P&L ₹ Cr
+    active = sorted(([p[0], p[2], p[4], p[3]] for p in profiles), key=lambda x: -x[1])[:15]
+
+    # ── follow list: latest buys of the best institutions (by 3M vs market) ──────
+    top_names = [r[0] for r in by_inst[:FOLLOW_TOP_N]]
+    fcut = (datetime.now(IST).date() - timedelta(days=FOLLOW_DAYS)).isoformat()
+    seen, follow = set(), []
+    for r in buys:                                            # buys are newest first
+        nm = inst_key(r[3], r[8])
+        if nm in top_names and r[0] >= fcut and (nm, r[0], r[1]) not in seen:
+            seen.add((nm, r[0], r[1]))
+            follow.append([r[0], nm, f"#{top_names.index(nm) + 1}", r[1], r[7], r[17], r[20], r[22]])
+    return by_type, by_inst, by_deal, monthly, recent, inst_value, profiles, profitable, active, follow
 
 
 # ── Sheets writing ─────────────────────────────────────────────────────────────
@@ -446,11 +503,14 @@ def _bar_chart(sid, title, r0, n, label_col, val_col, anchor_row, x_title, horiz
 
 
 def write_dashboard(sp, data, added, last_deal):
-    by_type, by_inst, by_deal, monthly, recent, inst_value = dashboard_tables(data)
+    by_type, by_inst, by_deal, monthly, recent, inst_value, profiles, profitable, active, follow = dashboard_tables(data)
     try:
         ws = sp.worksheet(DASH_TAB)
     except gspread.WorksheetNotFound:
-        ws = sp.add_worksheet(DASH_TAB, rows=400, cols=20)
+        ws = sp.add_worksheet(DASH_TAB, rows=600, cols=20)
+    needed = 150 + len(by_type) + len(by_inst) + len(monthly) + len(recent) + len(follow) + len(profiles) + 200
+    if ws.row_count < needed:                        # the dashboard grows as data accumulates
+        ws.resize(rows=needed)
     sid = ws.id
     meta = sp.fetch_sheet_metadata()
     old_charts = [c['chartId'] for s in meta['sheets'] if s['properties']['sheetId'] == sid
@@ -500,8 +560,18 @@ def write_dashboard(sp, data, added, last_deal):
             f'have many of these buyers together, so rankings overlap', hdr, by_inst,
             lambda r0, n, a: _bar_chart(sid, '3-month return vs Nifty 500 after their block buys (pp)',
                                         r0, n, 0, 4, a, 'percentage points vs Nifty 500'))
+    section('3 · Most PROFITABLE investors — paper P&L if they still hold (₹ Cr = ₹ bought × return to date)',
+            ['Investor', 'Paper P&L (₹ Cr)', 'Value-weighted return to date %', 'Block buys'], profitable,
+            lambda r0, n, a: _bar_chart(sid, 'Paper profit on block buys so far (₹ Cr)', r0, n, 0, 1, a, '₹ Cr'))
+    section('4 · Most ACTIVE investors — number of block buys', ['Investor', 'Block buys', '₹ Cr bought',
+            'Different stocks'], active,
+            lambda r0, n, a: _bar_chart(sid, 'Number of block buys since Jan', r0, n, 0, 1, a, 'block buys'))
+    section(f'5 · FOLLOW LIST — latest buys (last {FOLLOW_DAYS} days) by the top {FOLLOW_TOP_N} institutions '
+            f'of the leaderboard', ['Date', 'Institution', 'Rank', 'Symbol', '₹ Cr', 'Return since %',
+                                    'vs Nifty 500 (pp)', 'Scanner Action'],
+            follow or [['No buys by the top institutions in this window']])
     mh = ['Month'] + list(INST)
-    put(row, [['3 · Institutional block BUYING per month (₹ Cr) — where the big money is going'], mh] + monthly)
+    put(row, [['6 · Institutional block BUYING per month (₹ Cr) — where the big money is going'], mh] + monthly)
     fmt_rows += [(row, 'h2'), (row + 1, 'header')]
     r0 = row + 2
     charts.append({'addChart': {'chart': {
@@ -518,23 +588,27 @@ def write_dashboard(sp, data, added, last_deal):
                                          'widthPixels': 620, 'heightPixels': 380}}}}})
     row += max(len(monthly) + 3, 20)
     top = recent[:15]
-    section(f'4 · Most bought by institutions — last {RECENT_DAYS} days (with your scanner\'s Action)',
+    section(f'7 · Most bought by institutions — last {RECENT_DAYS} days (with your scanner\'s Action)',
             ['Symbol', 'Institutional buying (₹ Cr)', 'Institutions', 'Last deal', 'Return since last deal %',
              'vs Nifty 500 (pp)', 'Scanner Action'], recent,
             lambda r0, n, a: _bar_chart(sid, f'Top {len(top)}: institutional block buying, last {RECENT_DAYS} '
                                              f'days (₹ Cr)', r0, len(top), 0, 1, a, '₹ Cr'))
-    section('5 · Does the TYPE of deal matter?', hdr, by_deal)
+    section('8 · Does the TYPE of deal matter?', hdr, by_deal)
+    section(f'9 · INVESTOR PROFILES — everyone with ≥{MIN_DEALS_FOR_PROFILE} block buys (sorted by paper P&L)',
+            ['Investor', 'Main type', 'Block buys', 'Stocks', '₹ Cr bought', 'Avg deal (₹ Cr)',
+             'Paper P&L (₹ Cr)', 'Value-weighted return %', 'Win rate % (up since)', 'Beat Nifty 500 %',
+             'Best pick', 'Worst pick', 'Last buy'], profiles)
 
     ws.batch_update(blocks, value_input_option='RAW')
-    f = [{'repeatCell': {'range': {'sheetId': sid, 'startRowIndex': 0, 'endRowIndex': 400,
-                                   'startColumnIndex': 0, 'endColumnIndex': 8},
+    f = [{'repeatCell': {'range': {'sheetId': sid, 'startRowIndex': 0, 'endRowIndex': 600,
+                                   'startColumnIndex': 0, 'endColumnIndex': 14},
                          'cell': {'userEnteredFormat': {'textFormat': {'fontSize': 10}}},
                          'fields': 'userEnteredFormat.textFormat'}},
          {'updateDimensionProperties': {'range': {'sheetId': sid, 'dimension': 'COLUMNS', 'startIndex': 0,
                                                   'endIndex': 1}, 'properties': {'pixelSize': 300},
                                         'fields': 'pixelSize'}},
          {'updateDimensionProperties': {'range': {'sheetId': sid, 'dimension': 'COLUMNS', 'startIndex': 1,
-                                                  'endIndex': 8}, 'properties': {'pixelSize': 115},
+                                                  'endIndex': 14}, 'properties': {'pixelSize': 115},
                                         'fields': 'pixelSize'}}]
     styles = {'title': {'textFormat': {'bold': True, 'fontSize': 16}},
               'h2': {'textFormat': {'bold': True, 'fontSize': 12}},
@@ -543,7 +617,7 @@ def write_dashboard(sp, data, added, last_deal):
               'kpi': {'textFormat': {'bold': True, 'fontSize': 11}}}
     for r, kind in fmt_rows:
         f.append({'repeatCell': {'range': {'sheetId': sid, 'startRowIndex': r, 'endRowIndex': r + 1,
-                                           'startColumnIndex': 0, 'endColumnIndex': 8},
+                                           'startColumnIndex': 0, 'endColumnIndex': 14},
                                  'cell': {'userEnteredFormat': styles[kind]},
                                  'fields': 'userEnteredFormat(textFormat,wrapStrategy,backgroundColor)'}})
     sp.batch_update({'requests': f + charts})
