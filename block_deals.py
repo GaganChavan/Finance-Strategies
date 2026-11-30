@@ -42,7 +42,7 @@ import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import gspread
 import pandas as pd
@@ -60,6 +60,7 @@ SCANNER_TAB = "NSE 500"
 NSE_BLOCK_URL = "https://archives.nseindia.com/content/equities/block.csv"
 
 MIN_DEALS_FOR_LEADERBOARD = 8     # an institution needs this many separate deals to be ranked
+IST = timezone(timedelta(hours=5, minutes=30))   # runs on GitHub (UTC) — always show India time
 RECENT_DAYS = 90                  # "most bought lately" window
 WINDOWS = (('1W', 5), ('1M', 21), ('3M', 63), ('TD', None))   # trading days after entry
 
@@ -392,7 +393,7 @@ def dashboard_tables(data):
                for m in months]
 
     # most bought by institutions in the last RECENT_DAYS days
-    cutoff = (date.today() - timedelta(days=RECENT_DAYS)).isoformat()
+    cutoff = (datetime.now(IST).date() - timedelta(days=RECENT_DAYS)).isoformat()
     agg = collections.defaultdict(lambda: {'v': 0.0, 'n': set(), 'last': '', 'r': None})
     for r in buys:
         if r[0] >= cutoff and r[8] in INST and r[7] != '':
@@ -466,7 +467,7 @@ def write_dashboard(sp, data, added, last_deal):
         blocks.append({'range': gspread.utils.rowcol_to_a1(r + 1, 1), 'values': values})
 
     put(0, [['Block Deals Dashboard — who is worth following'],
-            [f"Updated {datetime.now().strftime('%d %b %Y %H:%M')} · {len(data)} deals since "
+            [f"Updated {datetime.now(IST).strftime('%d %b %Y %H:%M')} IST · {len(data)} deals since "
              f"{min(r[0] for r in data)} · latest deal day {last_deal} · {added} new deals this run"],
             ['Returns are what a FOLLOWER could earn: entry at the close of the day AFTER the deal '
              '(deals are published after market close). "vs Nifty 500" = stock return minus index return, '
