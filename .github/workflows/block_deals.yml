@@ -1,0 +1,62 @@
+# Daily NSE block-deal update → Google Sheet "Block Deals" + "Block Deals Dashboard"
+# Runs on GitHub's servers, so it works even when the laptop is asleep or off.
+#
+# Three runs per trading day. NSE's block.csv always holds the LATEST trading day and stays
+# up until the next evening, so if one run fails (NSE hiccup, GitHub delay) a later one still
+# captures the day. The script adds each date only once, so extra runs never duplicate rows.
+#   13:30 UTC = 19:00 IST (Mon–Fri)   16:30 UTC = 22:00 IST (Mon–Fri)
+#   03:00 UTC = 08:30 IST next morning (Tue–Sat)
+#
+# One-time setup: repo Settings → Secrets and variables → Actions → New repository secret
+#   Name: GOOGLE_SERVICE_ACCOUNT_JSON   Value: the full text of the service-account .json key
+name: Block deals daily update
+
+on:
+  schedule:
+    - cron: '30 13 * * 1-5'
+    - cron: '30 16 * * 1-5'
+    - cron: '0 3 * * 2-6'
+  workflow_dispatch: {}          # "Run workflow" button for a manual run
+
+concurrency:
+  group: block-deals
+  cancel-in-progress: false
+
+permissions:
+  contents: write                # only for the keep-alive commit below
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install pandas gspread google-auth certifi
+
+      - name: Update block deals sheet + dashboard
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          PYTHONUNBUFFERED: '1'
+        run: python block_deals.py
+
+      # GitHub pauses scheduled workflows in public repos after 60 days without commits.
+      # If the repo has been quiet for 45+ days, add an empty commit so the schedule keeps running.
+      - name: Keep the schedule alive
+        if: github.event_name == 'schedule'
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          if [ $(( (now - last) / 86400 )) -ge 45 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Keep scheduled block-deals workflow active"
+            git push
+          fi
