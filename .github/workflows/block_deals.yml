@@ -4,8 +4,9 @@
 # Three runs per trading day. NSE's block.csv always holds the LATEST trading day and stays
 # up until the next evening, so if one run fails (NSE hiccup, GitHub delay) a later one still
 # captures the day. The script adds each date only once, so extra runs never duplicate rows.
-#   13:30 UTC = 19:00 IST (Mon–Fri)   16:30 UTC = 22:00 IST (Mon–Fri)
-#   03:00 UTC = 08:30 IST next morning (Tue–Sat)
+#   13:37 UTC = 19:07 IST (Mon–Fri)   16:37 UTC = 22:07 IST (Mon–Fri)
+#   03:07 UTC = 08:37 IST next morning (Tue–Sat)
+# Minutes are deliberately off :00/:30 — GitHub delays or drops scheduled runs at those busy marks.
 #
 # One-time setup: repo Settings → Secrets and variables → Actions → New repository secret
 #   Name: GOOGLE_SERVICE_ACCOUNT_JSON   Value: the full text of the service-account .json key
@@ -13,9 +14,9 @@ name: Block deals daily update
 
 on:
   schedule:
-    - cron: '30 13 * * 1-5'
-    - cron: '30 16 * * 1-5'
-    - cron: '0 3 * * 2-6'
+    - cron: '37 13 * * 1-5'
+    - cron: '37 16 * * 1-5'
+    - cron: '7 3 * * 2-6'
   workflow_dispatch: {}          # "Run workflow" button for a manual run
 
 concurrency:
