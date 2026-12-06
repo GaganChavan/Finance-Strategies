@@ -27,6 +27,8 @@ DAILY FLOW
 HOW TO RUN BY HAND
   python3 block_deals.py               normal run
   python3 block_deals.py --no-fetch    rebuild from the sheet only (skip NSE's daily file)
+  python3 block_deals.py --quick       (Mac hourly runner) stop early when NSE has no new date
+                                       and the dashboard was already rebuilt today
 
 CREDENTIALS
   GitHub Actions: secret GOOGLE_SERVICE_ACCOUNT_JSON (the full JSON key text)
@@ -39,6 +41,8 @@ import io
 import json
 import os
 import re
+import signal
+import socket
 import ssl
 import statistics as st
 import sys
@@ -799,8 +803,14 @@ def write_dashboard(sp, data, added, last_deal, index):
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────
+REBUILT_STAMP = os.path.expanduser('~/.block_deals_last_rebuild')    # --quick: date of the last full rebuild
+
+
 def main():
     t0 = time.time()
+    socket.setdefaulttimeout(120)          # a call stuck after the Mac sleeps must fail, not hang for days
+    if hasattr(signal, 'SIGALRM'):
+        signal.alarm(45 * 60)              # hard stop for the whole run
     gc = google_client()
     sp = gc.open_by_key(DEALS_SPREADSHEET)
     ws = sp.worksheet(DEALS_TAB)
@@ -820,6 +830,15 @@ def main():
     if not rows:
         print("No deals at all — nothing to do")
         return
+    today = datetime.now(IST).date().isoformat()
+    if '--quick' in sys.argv and not added:
+        try:
+            done = open(REBUILT_STAMP).read().strip() == today
+        except OSError:
+            done = False
+        if done:
+            print("Nothing new and dashboard already rebuilt today — skipping rebuild")
+            return
 
     oldest = date.fromisoformat(min(r[0] for r in rows)) - timedelta(days=20)
     symbols = sorted({r[1] for r in rows})
@@ -836,6 +855,9 @@ def main():
     write_deals_tab(ws, data)
     write_dashboard(sp, data, added, max(r[0] for r in rows), index)
     print(f"Done: {len(data)} deals written, dashboard rebuilt in {time.time() - t0:.0f}s")
+    if '--quick' in sys.argv:
+        with open(REBUILT_STAMP, 'w') as fh:
+            fh.write(today)
 
 
 if __name__ == '__main__':

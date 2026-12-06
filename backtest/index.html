@@ -1,0 +1,703 @@
+<title>Block Deal Follower Backtest</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a trader's workbench — settings rail on the left, results stacked on the right; one column on phones. */
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --ink: #161b26; --muted: #5b6475; --line: #dde1e8; --soft: #eef1f5;
+  --accent: #2b55c9; --accent-soft: #e4ebfb;
+  --good: #137a4b; --good-soft: #dcf2e6; --bad: #b4232c; --bad-soft: #fbe1e2; --warn: #a3620a; --warn-soft: #fbefd9;
+  --s-a: #2b55c9; --s-b: #d9731c; --s-idx: #8a93a3;
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #10141c; --panel: #171c26; --ink: #e6e9ef; --muted: #9aa3b4; --line: #2a3140; --soft: #1e2431;
+  --accent: #7f9ef2; --accent-soft: #23305a;
+  --good: #4cc488; --good-soft: #163527; --bad: #f2727a; --bad-soft: #3d1b1f; --warn: #e5a54a; --warn-soft: #3a2b12;
+  --s-a: #7f9ef2; --s-b: #f0a050; --s-idx: #7b8496; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #10141c; --panel: #171c26; --ink: #e6e9ef; --muted: #9aa3b4; --line: #2a3140; --soft: #1e2431;
+  --accent: #7f9ef2; --accent-soft: #23305a;
+  --good: #4cc488; --good-soft: #163527; --bad: #f2727a; --bad-soft: #3d1b1f; --warn: #e5a54a; --warn-soft: #3a2b12;
+  --s-a: #7f9ef2; --s-b: #f0a050; --s-idx: #7b8496; color-scheme: dark }
+
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 14px; line-height: 1.45; }
+.wrap { max-width: 1480px; margin: 0 auto; padding-block: 20px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-bottom: 18px; }
+h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+h2 { font-size: 15px; margin: 0 0 10px; text-wrap: balance; }
+h3 { font-size: 12px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+.sub { color: var(--muted); font-size: 13px; }
+.mono, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 900px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; min-width: 0; }
+.rail { display: flex; flex-direction: column; gap: 14px; position: sticky; top: calc(env(safe-area-inset-top, 0px) + 12px); }
+@media (max-width: 900px) { .rail { position: static; } }
+.results { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.field { display: flex; flex-direction: column; gap: 4px; }
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+label, .lab { font-size: 12px; color: var(--muted); font-weight: 500; }
+input[type=number], input[type=text], input[type=date], select {
+  font: inherit; font-family: var(--mono); font-size: 13px; color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; min-width: 0; }
+input[type=text] { font-family: var(--sans); }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { font: inherit; font-size: 13px; border: 0; background: transparent; color: var(--muted); padding: 6px 12px; cursor: pointer; }
+.seg button[aria-pressed=true] { background: var(--accent); color: #fff; }
+.check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: var(--ink); cursor: pointer; }
+.check input { margin-top: 3px; accent-color: var(--accent); }
+.hint { font-size: 12px; color: var(--muted); }
+.list { max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.list label { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border-bottom: 1px solid var(--line);
+  color: var(--ink); font-size: 12.5px; font-weight: 400; cursor: pointer; }
+.list label:last-child { border-bottom: 0; }
+.list label:hover { background: var(--soft); }
+.list input { accent-color: var(--accent); margin-top: 2px; }
+.list .cnt { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; gap: 6px; align-items: center; background: var(--accent-soft); color: var(--ink);
+  border-radius: 999px; padding: 3px 4px 3px 10px; font-size: 12px; max-width: 100%; }
+.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip button { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 4px; }
+.linkbtn { border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; padding: 0; }
+
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.kpi .v { font-family: var(--mono); font-size: 20px; font-weight: 500; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.kpi .d { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.pos { color: var(--good); } .neg { color: var(--bad); }
+
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+thead th { font-size: 11.5px; color: var(--muted); font-weight: 600; background: var(--soft); position: sticky; top: 0; }
+td { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+td.txt { font-family: var(--sans); }
+tbody tr:hover { background: var(--soft); }
+.cmp th.grp { text-align: center; color: var(--ink); font-size: 12.5px; }
+.cmp td:first-child { font-family: var(--sans); color: var(--ink); white-space: normal; min-width: 210px; }
+.cmp tr.sec td { background: var(--soft); font-family: var(--sans); font-size: 11.5px; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
+.sortable th { cursor: pointer; user-select: none; }
+.sortable th[data-dir="asc"]::after { content: " ▲"; } .sortable th[data-dir="desc"]::after { content: " ▼"; }
+.pill { display: inline-block; font-family: var(--sans); font-size: 11.5px; font-weight: 600; border-radius: 999px; padding: 1px 8px; }
+.pill.t { background: var(--good-soft); color: var(--good); }
+.pill.s { background: var(--bad-soft); color: var(--bad); }
+.pill.c { background: var(--warn-soft); color: var(--warn); }
+.pill.o { background: var(--accent-soft); color: var(--accent); }
+.clickrow { cursor: pointer; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); }
+.legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+#chart { width: 100%; height: 300px; display: block; }
+.tip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 8px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.12); white-space: nowrap; }
+.chartbox { position: relative; }
+.rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 22px; font-size: 13px; color: var(--muted); }
+.rules b { color: var(--ink); font-weight: 600; }
+.empty { padding: 28px; text-align: center; color: var(--muted); }
+@media (prefers-reduced-motion: no-preference) { .kpi .v { transition: color .2s; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Block Deal Follower Backtest</h1>
+    <span class="sub" id="asof">Loading data…</span>
+  </header>
+
+  <div class="grid">
+    <!-- ── settings rail ── -->
+    <aside class="rail">
+      <section class="panel">
+        <h3>Whose buys to copy</h3>
+        <div class="seg" role="group" aria-label="Follow by">
+          <button id="mode-client" aria-pressed="true">Client name</button>
+          <button id="mode-type" aria-pressed="false">Client type</button>
+        </div>
+        <div id="client-box" style="margin-top:12px; display:flex; flex-direction:column; gap:8px;">
+          <div class="chips" id="chips"></div>
+          <input type="text" id="search" placeholder="Search client, e.g. morgan stanley" autocomplete="off">
+          <div class="list" id="client-list"></div>
+          <div class="hint">Number = block buys since Jan. Pick one or several; a stock bought by two picked clients on the same day counts as one signal.</div>
+        </div>
+        <div id="type-box" hidden style="margin-top:12px;">
+          <div class="list" id="type-list"></div>
+        </div>
+      </section>
+
+      <section class="panel" style="display:flex; flex-direction:column; gap:10px;">
+        <h3>Trade rules</h3>
+        <div class="row2">
+          <div class="field"><label for="tp">Target (exit at +%)</label><input type="number" id="tp" value="30" min="1" step="1"></div>
+          <div class="field"><label for="sl">Stop (exit at −%)</label><input type="number" id="sl" value="10" min="1" step="1"></div>
+        </div>
+        <div class="row2">
+          <div class="field"><label for="amt">Own money per buy (₹)</label><input type="number" id="amt" value="10000" min="1000" step="1000"></div>
+          <div class="field"><label for="entry">Buy next day at</label>
+            <select id="entry"><option value="h" selected>Day's high</option><option value="o">Open</option><option value="c">Close</option><option value="l">Day's low</option></select></div>
+        </div>
+        <div class="field"><label for="exitmode">Exit is triggered by</label>
+          <select id="exitmode"><option value="intra" selected>Intraday high / low (target &amp; stop orders)</option><option value="close">Closing price only</option></select></div>
+        <label class="check"><input type="checkbox" id="whole" checked> Whole shares only (skip a buy when one share costs more than the money per buy)</label>
+        <label class="check"><input type="checkbox" id="skipint"> Skip internal / group transfers and broker swaps</label>
+        <label class="check"><input type="checkbox" id="skipboth"> Skip days the client both bought and sold the same stock</label>
+      </section>
+
+      <section class="panel" style="display:flex; flex-direction:column; gap:10px;">
+        <h3>MTF &amp; costs</h3>
+        <div class="row2">
+          <div class="field"><label for="lev">MTF leverage (×)</label><input type="number" id="lev" value="4" min="1" max="10" step="0.5"></div>
+          <div class="field"><label for="rate">MTF interest (% a year)</label><input type="number" id="rate" value="15" min="0" step="0.5"></div>
+        </div>
+        <div class="row2">
+          <div class="field"><label for="cpct">Charges per side (%)</label><input type="number" id="cpct" value="0.12" min="0" step="0.01"></div>
+          <div class="field"><label for="cfix">Fixed per exit (₹)</label><input type="number" id="cfix" value="20" min="0" step="1"></div>
+        </div>
+        <div class="hint">Charges per side covers STT, stamp duty, exchange &amp; GST on delivery trades. Fixed per exit is the DP charge. With MTF, own money stays the same and the broker lends the rest, so the position is leverage × own money.</div>
+      </section>
+
+      <section class="panel" style="display:flex; flex-direction:column; gap:10px;">
+        <h3>Period (block-deal date)</h3>
+        <div class="row2">
+          <div class="field"><label for="from">From</label><input type="date" id="from"></div>
+          <div class="field"><label for="to">To</label><input type="date" id="to"></div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- ── results ── -->
+    <main class="results">
+      <section class="panel">
+        <h2 id="title">Results</h2>
+        <div class="rules" id="rules"></div>
+      </section>
+
+      <div class="kpis" id="kpis"></div>
+
+      <section class="panel">
+        <h2>Plan A vs Plan B, with and without MTF</h2>
+        <div class="hint" style="margin-bottom:10px;"><b>Plan A</b>: exit only at your target or stop. <b>Plan B</b>: same, but if the client sells the stock in a block deal while you hold, sell everything the next trading day at that day's <b>lowest</b> price.</div>
+        <div class="tablewrap"><table class="cmp" id="cmp"></table></div>
+      </section>
+
+      <section class="panel">
+        <div class="toolbar">
+          <h2 style="margin:0;">Profit over time (closed trades + open trades at that day's close)</h2>
+          <div class="seg" role="group" aria-label="Chart money">
+            <button id="ch-cash" aria-pressed="true">Without MTF</button>
+            <button id="ch-mtf" aria-pressed="false">With MTF</button>
+          </div>
+        </div>
+        <div class="legend">
+          <span><i style="background:var(--s-a)"></i>Plan A</span>
+          <span><i style="background:var(--s-b)"></i>Plan B (exit after client sells)</span>
+          <span><i style="background:var(--s-idx)"></i>Same money in Nifty 500 on the same dates</span>
+        </div>
+        <div class="chartbox"><svg id="chart" role="img" aria-label="Cumulative profit over time"></svg><div class="tip" id="tip" hidden></div></div>
+      </section>
+
+      <section class="panel">
+        <h2>How long until exit</h2>
+        <div class="tablewrap"><table id="days"></table></div>
+      </section>
+
+      <section class="panel">
+        <div class="toolbar">
+          <h2 style="margin:0;">Every trade</h2>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <div class="seg" role="group" aria-label="Trade list plan">
+              <button id="tl-a" aria-pressed="true">Plan A</button>
+              <button id="tl-b" aria-pressed="false">Plan B</button>
+            </div>
+            <div class="seg" role="group" aria-label="Trade list money">
+              <button id="tl-cash" aria-pressed="true">Without MTF</button>
+              <button id="tl-mtf" aria-pressed="false">With MTF</button>
+            </div>
+          </div>
+        </div>
+        <div class="tablewrap" style="max-height:560px; overflow:auto;"><table class="sortable" id="trades"></table></div>
+      </section>
+
+      <section class="panel">
+        <div class="toolbar">
+          <h2 style="margin:0;" id="lb-title">Same rules applied to every client</h2>
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <div class="seg" role="group" aria-label="Leaderboard rows">
+              <button id="lb-client" aria-pressed="true">Clients</button>
+              <button id="lb-type" aria-pressed="false">Client types</button>
+            </div>
+            <label for="lbmin" style="display:flex; gap:6px; align-items:center;">Min. buys <input type="number" id="lbmin" value="5" min="1" style="width:64px;"></label>
+          </div>
+        </div>
+        <div class="hint" style="margin-bottom:8px;">Without MTF. Click a row to backtest that client. Return on peak money = total profit ÷ the most of your own money that was tied up at one time.</div>
+        <div class="tablewrap" style="max-height:520px; overflow:auto;"><table class="sortable" id="lb"></table></div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script>
+(() => {
+'use strict';
+let D = null;                 // data.json
+let typeNames = [];
+const S = {                   // UI state
+  mode: 'client', clients: new Set(), types: new Set(), chartMtf: false, tlPlan: 'A', tlMtf: false,
+  lbMode: 'client', tradeSort: { key: 'entry', dir: 'desc' }, lbSort: { key: 'pnlA', dir: 'desc' },
+};
+const $ = id => document.getElementById(id);
+const inr = (v, d = 0) => (v < 0 ? '−' : '') + '₹' + Math.abs(v).toLocaleString('en-IN', { maximumFractionDigits: d, minimumFractionDigits: d });
+const pct = (v, d = 1) => v == null || !isFinite(v) ? '–' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(d) + '%';
+const cls = v => v > 0 ? 'pos' : v < 0 ? 'neg' : '';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmtDate = i => { const d = new Date(D.days[i] + 'T00:00:00'); return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }); };
+const calDays = (a, b) => Math.round((new Date(D.days[b]) - new Date(D.days[a])) / 864e5);
+const median = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+
+function params() {
+  const n = id => parseFloat($(id).value);
+  const dayIx = (v, def) => { if (!v) return def; let i = D.days.findIndex(d => d >= v); return i < 0 ? D.days.length - 1 : i; };
+  const fromI = dayIx($('from').value, 0);
+  let toI = D.days.length - 1;
+  if ($('to').value) { toI = -1; D.days.forEach((d, i) => { if (d <= $('to').value) toI = i; }); }
+  return {
+    tp: Math.max(0.1, n('tp')) / 100, sl: Math.min(99, Math.max(0.1, n('sl'))) / 100, amt: Math.max(1, n('amt')),
+    entry: $('entry').value, exitmode: $('exitmode').value, whole: $('whole').checked,
+    skipint: $('skipint').checked, skipboth: $('skipboth').checked,
+    lev: Math.max(1, n('lev') || 1), rate: Math.max(0, n('rate') || 0) / 100,
+    cpct: Math.max(0, n('cpct') || 0) / 100, cfix: Math.max(0, n('cfix') || 0), fromI, toI,
+  };
+}
+
+// ── signals: which (day, symbol) pairs the selected clients bought / sold ──
+function signals(pred, P) {
+  const buys = new Map(), sells = new Map();
+  for (const [di, sym, ci, side, , dtype] of D.deals) {
+    if (di < P.fromI || di > P.toI || !D.stocks[sym]) continue;
+    if (P.skipint && (dtype === 'Internal / group transfer' || dtype === 'Broker-to-broker swap')) continue;
+    if (!pred(ci)) continue;
+    const m = side === 'B' ? buys : sells;
+    if (!m.has(sym)) m.set(sym, new Set());
+    m.get(sym).add(di);
+  }
+  if (P.skipboth) for (const [sym, b] of buys) {
+    const s = sells.get(sym); if (!s) continue;
+    for (const d of [...b]) if (s.has(d)) { b.delete(d); s.delete(d); }
+  }
+  return { buys, sells };
+}
+
+// ── the simulation for one stock ──
+function simStock(sym, buyDays, sellDays, P, lev, planB, out) {
+  const st = D.stocks[sym], n = D.days.length, last = n - 1;
+  const nextDay = d => { for (let i = d + 1; i < n; i++) if (st.h[i] != null) return i; return -1; };
+  const entryDays = new Map();                       // entry day → signal day
+  let pending = 0;
+  for (const d of buyDays) { const e = nextDay(d); if (e < 0) pending++; else if (!entryDays.has(e)) entryDays.set(e, d); }
+  const sellSet = sellDays || new Set();
+  const first = Math.min(...entryDays.keys());
+  let pos = null, exitOn = -1;
+  const f = i => (st.f ? (st.f[i] ?? 1) : 1);
+
+  const close = (i, price, reason) => {
+    let value = 0;
+    for (const lot of pos.lots) value += lot.adjShares * price;
+    const interest = pos.lots.reduce((s, l) => s + l.borrow * P.rate * calDays(l.day, i) / 365, 0);
+    const charges = P.cpct * value + (reason === 'open' ? 0 : P.cfix);
+    pos.exitDay = i; pos.exitPx = price; pos.reason = reason; pos.value = value;
+    pos.interest = interest; pos.charges = pos.buyCharges + charges;
+    pos.pnl = value - pos.cost - pos.interest - pos.charges;
+    out.push(pos); pos = null; exitOn = -1;
+  };
+  if (!entryDays.size) return pending;
+  for (let i = first; i < n; i++) {
+    if (st.h[i] == null) continue;
+    const o = st.o[i], h = st.h[i], l = st.l[i], c = st.c[i];
+    // 1. exits for a position bought on an earlier day
+    if (pos && i > pos.lastEntry) {
+      if (planB && exitOn === i) close(i, l, 'client');
+      else {
+        const up = pos.ref * (1 + P.tp), dn = pos.ref * (1 - P.sl);
+        if (P.exitmode === 'close') {
+          if (c <= dn) close(i, c, 'stop'); else if (c >= up) close(i, c, 'target');
+        } else {
+          if (o <= dn) close(i, o, 'stop');            // gapped below the stop → filled at the open
+          else if (o >= up) close(i, o, 'target');     // gapped above the target
+          else if (l <= dn) close(i, dn, 'stop');      // both touched the same day → assume the stop came first
+          else if (h >= up) close(i, up, 'target');
+        }
+      }
+    }
+    // 2. buy (or add) on the day after a block buy
+    if (entryDays.has(i)) {
+      const px = st[P.entry][i];
+      if (px != null) {
+        const budget = P.amt * lev, raw = px * f(i);
+        const rawShares = P.whole ? Math.floor(budget / raw) : budget / raw;
+        if (rawShares > 0) {
+          const cost = rawShares * raw, own = cost / lev;
+          const lot = { day: i, signal: entryDays.get(i), px, adjShares: rawShares * f(i), cost, own, borrow: cost - own };
+          if (!pos) pos = { sym, lots: [], cost: 0, own: 0, buyCharges: 0, firstDay: i, firstSignal: lot.signal };
+          pos.lots.push(lot); pos.cost += cost; pos.own += own; pos.buyCharges += P.cpct * cost;
+          pos.ref = px; pos.lastEntry = i;
+        } else out.skipped = (out.skipped || 0) + 1;
+      }
+    }
+    // 3. Plan B: client sold while we hold → sell tomorrow at the day's low
+    if (planB && pos && sellSet.has(i) && exitOn < 0) { const e = nextDay(i); if (e >= 0) exitOn = e; }
+  }
+  if (pos) { let j = last; while (j > 0 && st.c[j] == null) j--; close(j, st.c[j], 'open'); }
+  return pending;
+}
+
+function runAll(sig, P, lev, planB) {
+  const trades = []; trades.skipped = 0; let pending = 0;
+  for (const [sym, b] of sig.buys) pending += simStock(sym, b, sig.sells.get(sym), P, lev, planB, trades);
+  return summarize(trades, P, pending);
+}
+
+function summarize(trades, P, pending) {
+  const n = D.days.length;
+  const realized = new Float64Array(n), unreal = new Float64Array(n), ownUse = new Float64Array(n);
+  const bReal = new Float64Array(n), bUnreal = new Float64Array(n);
+  const idx = D.idx.n500;
+  let benchPnl = 0;
+  for (const t of trades) {
+    const st = D.stocks[t.sym];
+    t.days = t.exitDay - t.firstDay;
+    t.calDays = calDays(t.firstDay, t.exitDay);
+    t.ret = t.pnl / t.own * 100;
+    t.avgPx = t.lots.reduce((s, l) => s + l.px * l.adjShares, 0) / t.lots.reduce((s, l) => s + l.adjShares, 0);
+    let bench = 0;
+    for (const l of t.lots) {
+      const ie = idx[l.day], ix = idx[t.exitDay];
+      if (ie && ix) bench += l.own * (ix / ie - 1);
+    }
+    t.bench = bench; t.benchRet = bench / t.own * 100; benchPnl += bench;
+    if (t.reason !== 'open') realized[t.exitDay] += t.pnl;
+    // daily open value (before the exit day) for the curve and the money tied up
+    const end = t.reason === 'open' ? n : t.exitDay;
+    for (let j = t.firstDay; j < end; j++) {
+      let sh = 0, cost = 0, own = 0, bOwn = 0, bVal = 0;
+      for (const l of t.lots) if (l.day <= j) {
+        sh += l.adjShares; cost += l.cost; own += l.own;
+        if (idx[l.day] && idx[j]) bVal += l.own * (idx[j] / idx[l.day] - 1);
+      }
+      let c = st.c[j]; for (let k = j; c == null && k > 0; k--) c = st.c[k - 1];
+      unreal[j] += sh * c - cost; ownUse[j] += own; bUnreal[j] += bVal;
+    }
+    if (t.reason === 'open') { unreal[n - 1] = unreal[n - 1]; }
+    else bReal[t.exitDay] += bench;
+  }
+  const curve = new Float64Array(n), bcurve = new Float64Array(n);
+  let r = 0, br = 0;
+  for (let j = 0; j < n; j++) { r += realized[j]; br += bReal[j]; curve[j] = r + unreal[j]; bcurve[j] = br + bUnreal[j]; }
+  const total = trades.reduce((s, t) => s + t.pnl, 0);
+  curve[n - 1] = total;                    // last point = exact total incl. charges and interest on open trades
+  let peak = -Infinity, mdd = 0;
+  for (let j = 0; j < n; j++) { peak = Math.max(peak, curve[j]); mdd = Math.min(mdd, curve[j] - peak); }
+  const closed = trades.filter(t => t.reason !== 'open');
+  const by = k => trades.filter(t => t.reason === k);
+  const peakOwn = Math.max(0, ...ownUse);
+  return {
+    trades, pending, skipped: trades.skipped || 0,
+    buys: trades.reduce((s, t) => s + t.lots.length, 0),
+    adds: trades.reduce((s, t) => s + t.lots.length - 1, 0),
+    target: by('target'), stop: by('stop'), client: by('client'), open: by('open'), closed,
+    wins: closed.filter(t => t.pnl > 0).length,
+    total, own: trades.reduce((s, t) => s + t.own, 0), peakOwn, mdd,
+    interest: trades.reduce((s, t) => s + t.interest, 0), charges: trades.reduce((s, t) => s + t.charges, 0),
+    benchPnl, curve, bcurve, ownUse,
+    avgRet: trades.length ? trades.reduce((s, t) => s + t.ret, 0) / trades.length : null,
+    closedDays: closed.map(t => t.days),
+  };
+}
+
+// ── rendering ──
+function selection() {
+  if (S.mode === 'client') return { pred: ci => S.clients.has(ci), label: [...S.clients].map(ci => D.clients[ci][0]) };
+  return { pred: ci => S.types.has(D.clients[ci][1]), label: [...S.types] };
+}
+
+let R = null;
+function render() {
+  if (!D) return;
+  const P = params(), sel = selection();
+  const sig = signals(sel.pred, P);
+  R = {
+    P, sig,
+    A: runAll(sig, P, 1, false), Am: runAll(sig, P, P.lev, false),
+    B: runAll(sig, P, 1, true), Bm: runAll(sig, P, P.lev, true),
+  };
+  const nSig = [...sig.buys.values()].reduce((s, x) => s + x.size, 0);
+  const nSell = [...sig.sells.values()].reduce((s, x) => s + x.size, 0);
+  $('title').textContent = sel.label.length
+    ? (sel.label.length > 3 ? `${sel.label.slice(0, 3).join(', ')} +${sel.label.length - 3} more` : sel.label.join(', '))
+    : 'Pick a client or client type';
+  $('rules').innerHTML = [
+    `<div><b>${nSig}</b> block-buy signals in <b>${sig.buys.size}</b> stocks, <b>${nSell}</b> block sells by them</div>`,
+    `<div>Buy <b>${inr(P.amt)}</b> the next trading day at the <b>${({ h: "day's high", o: 'open', c: 'close', l: "day's low" })[P.entry]}</b></div>`,
+    `<div>Exit all at <b>+${(P.tp * 100).toFixed(0)}%</b> or <b>−${(P.sl * 100).toFixed(0)}%</b> from the <b>latest</b> buy price</div>`,
+    `<div>A new buy while holding adds ${inr(P.amt)} and resets target &amp; stop to that buy</div>`,
+    `<div>Block deals ${fmtDate(P.fromI)} → ${fmtDate(Math.max(P.fromI, P.toI))}; prices to ${fmtDate(D.days.length - 1)}</div>`,
+  ].join('');
+  renderKpis(); renderCmp(); renderChart(); renderDays(); renderTrades(); renderLb();
+}
+
+function renderKpis() {
+  const a = R.A;
+  if (!a.trades.length) { $('kpis').innerHTML = `<div class="kpi" style="grid-column:1/-1"><div class="empty">No trades: the selection has no block buys with a next trading day in this period.</div></div>`; return; }
+  const k = (lab, v, d, c = '') => `<div class="kpi"><div class="lab">${lab}</div><div class="v ${c}">${v}</div><div class="d">${d}</div></div>`;
+  const ret = a.peakOwn ? a.total / a.peakOwn * 100 : 0;
+  $('kpis').innerHTML = [
+    k('Total profit · Plan A, no MTF', inr(a.total), `Nifty 500, same money &amp; dates: ${inr(a.benchPnl)}`, cls(a.total)),
+    k('Return on peak money', pct(ret), `Most money tied up at once: ${inr(a.peakOwn)}`, cls(ret)),
+    k('Win rate (closed trades)', a.closed.length ? Math.round(a.wins / a.closed.length * 100) + '%' : '–',
+      `${a.target.length} hit target · ${a.stop.length} hit stop · ${a.open.length} still open`),
+    k('Average days to exit', a.closedDays.length ? (a.closedDays.reduce((s, x) => s + x, 0) / a.closedDays.length).toFixed(0) : '–',
+      `Trading days, median ${median(a.closedDays) ?? '–'}`),
+    k('With MTF · Plan A', inr(R.Am.total), `${R.P.lev}× leverage, interest ${inr(R.Am.interest)}`, cls(R.Am.total)),
+  ].join('');
+}
+
+function renderCmp() {
+  const cols = [R.A, R.Am, R.B, R.Bm];
+  const row = (lab, f, c) => `<tr><td>${lab}</td>${cols.map(x => { const v = f(x); return `<td class="${c ? c(x) : ''}">${v}</td>`; }).join('')}</tr>`;
+  const sec = t => `<tr class="sec"><td colspan="5">${t}</td></tr>`;
+  const wr = x => x.closed.length ? Math.round(x.wins / x.closed.length * 100) + '%' : '–';
+  const avgd = a => a.length ? (a.reduce((s, x) => s + x, 0) / a.length).toFixed(0) : '–';
+  const days = (x, k) => avgd(x[k].map(t => t.days));
+  $('cmp').innerHTML = `<thead><tr><th></th><th class="grp" colspan="2">Plan A · your exits only</th><th class="grp" colspan="2">Plan B · also exit after client sells</th></tr>
+    <tr><th></th><th>No MTF</th><th>MTF ${R.P.lev}×</th><th>No MTF</th><th>MTF ${R.P.lev}×</th></tr></thead><tbody>
+    ${sec('Result')}
+    ${row('Total profit', x => inr(x.total), x => cls(x.total))}
+    ${row('Return on peak money', x => pct(x.peakOwn ? x.total / x.peakOwn * 100 : null), x => cls(x.total))}
+    ${row('Average return per trade (on own money)', x => pct(x.avgRet), x => cls(x.avgRet))}
+    ${row('Worst dip from a high (max drawdown)', x => inr(x.mdd), () => 'neg')}
+    ${row('Same money in Nifty 500, same dates', x => inr(x.benchPnl), x => cls(x.benchPnl))}
+    ${sec('Trades')}
+    ${row('Trades (a stock from first buy to exit)', x => x.trades.length)}
+    ${row('Buys, incl. adds while holding', x => `${x.buys} <span class="hint">(${x.adds} adds)</span>`)}
+    ${row('Hit target', x => x.target.length, () => 'pos')}
+    ${row('Hit stop', x => x.stop.length, () => 'neg')}
+    ${row('Sold after client sold (Plan B)', x => x.client.length)}
+    ${row('Still open (valued at last close)', x => x.open.length)}
+    ${row('Win rate (closed trades)', wr)}
+    ${sec('Time')}
+    ${row('Average trading days to target', x => days(x, 'target'))}
+    ${row('Average trading days to stop', x => days(x, 'stop'))}
+    ${row('Average trading days, all closed', x => avgd(x.closedDays))}
+    ${sec('Money')}
+    ${row('Own money put in (all buys)', x => inr(x.own))}
+    ${row('Most own money tied up at once', x => inr(x.peakOwn))}
+    ${row('Charges paid', x => inr(x.charges))}
+    ${row('MTF interest paid', x => inr(x.interest))}
+    </tbody>`;
+  const notes = [];
+  if (R.A.skipped) notes.push(`${R.A.skipped} buys skipped without MTF because one share cost more than ${inr(R.P.amt)}.`);
+  if (R.A.pending) notes.push(`${R.A.pending} signal(s) from the latest deal day are not bought yet (next trading day not in the data).`);
+  $('cmp').insertAdjacentHTML('afterend', '');
+  const box = $('cmp').parentElement;
+  let n = box.nextElementSibling; if (n && n.classList.contains('cmpnote')) n.remove();
+  if (notes.length) box.insertAdjacentHTML('afterend', `<div class="hint cmpnote" style="margin-top:8px;">${notes.join(' ')}</div>`);
+}
+
+function renderChart() {
+  const svg = $('chart'), W = svg.clientWidth || 800, H = 300, pad = { l: 72, r: 14, t: 12, b: 28 };
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const a = S.chartMtf ? R.Am : R.A, b = S.chartMtf ? R.Bm : R.B;
+  if (!a.trades.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--muted)" font-size="13">No trades to chart</text>`; return; }
+  const start = Math.min(...a.trades.map(t => t.firstDay)), end = D.days.length - 1;
+  const series = [[a.curve, 'var(--s-a)'], [b.curve, 'var(--s-b)'], [a.bcurve, 'var(--s-idx)']];
+  let lo = 0, hi = 0;
+  for (const [s] of series) for (let j = start; j <= end; j++) { lo = Math.min(lo, s[j]); hi = Math.max(hi, s[j]); }
+  if (hi === lo) hi = lo + 1;
+  const span = hi - lo; lo -= span * 0.06; hi += span * 0.06;
+  const x = j => pad.l + (j - start) / Math.max(1, end - start) * (W - pad.l - pad.r);
+  const y = v => pad.t + (hi - v) / (hi - lo) * (H - pad.t - pad.b);
+  const step = niceStep((hi - lo) / 5);
+  let g = '';
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    g += `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" ${Math.abs(v) < step / 1e6 ? 'stroke-width="1.5"' : ''}/>`;
+    g += `<text x="${pad.l - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--muted)" font-family="var(--mono)">${shortInr(v)}</text>`;
+  }
+  let lastM = '';
+  const minGap = 60; let lastX = -1e9;
+  for (let j = start; j <= end; j++) {
+    const m = D.days[j].slice(0, 7);
+    if (m !== lastM) { lastM = m; if (x(j) - lastX >= minGap) { lastX = x(j);
+      g += `<text x="${x(j)}" y="${H - 8}" font-size="11" fill="var(--muted)">${new Date(D.days[j]).toLocaleDateString('en-GB', { month: 'short' })}</text>`; } }
+  }
+  const path = s => { let d = ''; for (let j = start; j <= end; j++) d += (j === start ? 'M' : 'L') + x(j).toFixed(1) + ' ' + y(s[j]).toFixed(1); return d; };
+  for (const [s, c] of [...series].reverse()) g += `<path d="${path(s)}" fill="none" stroke="${c}" stroke-width="${c.includes('idx') ? 1.5 : 2}" ${c.includes('idx') ? 'stroke-dasharray="4 3"' : ''}/>`;
+  for (const [s, c] of series) g += `<circle cx="${x(end)}" cy="${y(s[end])}" r="3.5" fill="${c}"/>`;
+  g += `<line id="hover" x1="0" x2="0" y1="${pad.t}" y2="${H - pad.b}" stroke="var(--muted)" stroke-dasharray="3 3" visibility="hidden"/>`;
+  svg.innerHTML = g;
+  const tip = $('tip'), hv = svg.querySelector('#hover');
+  svg.onmousemove = e => {
+    const rct = svg.getBoundingClientRect(), px = (e.clientX - rct.left) * W / rct.width;
+    const j = Math.max(start, Math.min(end, Math.round(start + (px - pad.l) / (W - pad.l - pad.r) * (end - start))));
+    hv.setAttribute('x1', x(j)); hv.setAttribute('x2', x(j)); hv.setAttribute('visibility', 'visible');
+    tip.hidden = false;
+    tip.innerHTML = `<div style="font-weight:600;margin-bottom:2px">${fmtDate(j)}</div>
+      <div><span style="color:var(--s-a)">●</span> Plan A <span class="mono">${inr(a.curve[j])}</span></div>
+      <div><span style="color:var(--s-b)">●</span> Plan B <span class="mono">${inr(b.curve[j])}</span></div>
+      <div><span style="color:var(--s-idx)">●</span> Nifty 500 <span class="mono">${inr(a.bcurve[j])}</span></div>
+      <div class="hint">Money tied up <span class="mono">${inr(a.ownUse[j])}</span></div>`;
+    const left = x(j) / W * rct.width;
+    tip.style.left = Math.min(rct.width - tip.offsetWidth - 4, Math.max(0, left + 12)) + 'px';
+    tip.style.top = '10px';
+  };
+  svg.onmouseleave = () => { tip.hidden = true; hv.setAttribute('visibility', 'hidden'); };
+}
+function niceStep(s) { const p = Math.pow(10, Math.floor(Math.log10(s))); const m = s / p; return (m < 1.5 ? 1 : m < 3 ? 2 : m < 7 ? 5 : 10) * p; }
+function shortInr(v) {
+  const a = Math.abs(v), s = v < 0 ? '−' : '';
+  if (a >= 1e7) return s + '₹' + (a / 1e7).toFixed(a >= 1e8 ? 0 : 1) + ' Cr';
+  if (a >= 1e5) return s + '₹' + (a / 1e5).toFixed(a >= 1e6 ? 0 : 1) + ' L';
+  if (a >= 1e3) return s + '₹' + (a / 1e3).toFixed(0) + 'k';
+  return s + '₹' + a.toFixed(0);
+}
+
+function renderDays() {
+  const a = R.A;
+  const buckets = [[0, 5, '1 week or less (≤5)'], [6, 21, '1 week – 1 month (6–21)'], [22, 63, '1–3 months (22–63)'], [64, 126, '3–6 months (64–126)'], [127, 1e9, 'Over 6 months (127+)']];
+  const cnt = (arr, lo, hi) => arr.filter(t => t.days >= lo && t.days <= hi).length;
+  const st = arr => arr.length ? `${median(arr.map(t => t.days))}` : '–';
+  $('days').innerHTML = `<thead><tr><th>Trading days from first buy to exit · Plan A, no MTF</th><th>Hit target</th><th>Hit stop</th><th>Still open (days so far)</th></tr></thead><tbody>
+    ${buckets.map(([lo, hi, lab]) => `<tr><td class="txt">${lab}</td><td>${cnt(a.target, lo, hi)}</td><td>${cnt(a.stop, lo, hi)}</td><td>${cnt(a.open, lo, hi)}</td></tr>`).join('')}
+    <tr><td class="txt"><b>Median days</b></td><td>${st(a.target)}</td><td>${st(a.stop)}</td><td>${st(a.open)}</td></tr>
+    <tr><td class="txt"><b>Fastest · slowest</b></td>${[a.target, a.stop, a.open].map(x => `<td>${x.length ? Math.min(...x.map(t => t.days)) + ' · ' + Math.max(...x.map(t => t.days)) : '–'}</td>`).join('')}</tr></tbody>`;
+}
+
+const PILL = { target: ['t', 'Target'], stop: ['s', 'Stop'], client: ['c', 'Client sold'], open: ['o', 'Open'] };
+function renderTrades() {
+  const res = S.tlPlan === 'A' ? (S.tlMtf ? R.Am : R.A) : (S.tlMtf ? R.Bm : R.B);
+  const cols = [
+    ['sym', 'Stock', t => t.sym, 'txt'], ['signal', 'Block buy', t => t.firstSignal, '', fmtDate],
+    ['entry', 'First buy', t => t.firstDay, '', fmtDate], ['buys', 'Buys', t => t.lots.length],
+    ['ref', 'Last buy ₹', t => t.ref, '', v => v.toFixed(2)], ['exitd', 'Exit', t => t.exitDay, '', fmtDate],
+    ['exitp', 'Exit ₹', t => t.exitPx, '', v => v.toFixed(2)], ['reason', 'Why', t => t.reason, 'txt', v => `<span class="pill ${PILL[v][0]}">${PILL[v][1]}</span>`],
+    ['days', 'Trading days', t => t.days], ['own', 'Own money', t => t.own, '', v => inr(v)],
+    ['pnl', 'Profit', t => t.pnl, 'c', v => inr(v)], ['ret', 'Return', t => t.ret, 'c', v => pct(v)],
+    ['bret', 'Nifty 500 same dates', t => t.benchRet, 'c', v => pct(v)],
+  ];
+  sortTable('trades', cols, res.trades, S.tradeSort, null, res.trades.length ? '' : 'No trades for this selection.');
+}
+
+function sortTable(id, cols, rows, sort, onClick, emptyMsg) {
+  const col = cols.find(c => c[0] === sort.key) || cols[0];
+  const sorted = [...rows].sort((p, q) => { const a = col[2](p), b = col[2](q); const r = typeof a === 'string' ? a.localeCompare(b) : (a ?? -1e18) - (b ?? -1e18); return sort.dir === 'asc' ? r : -r; });
+  const t = $(id);
+  t.innerHTML = `<thead><tr>${cols.map(c => `<th data-k="${c[0]}" ${c[0] === sort.key ? `data-dir="${sort.dir}"` : ''}>${c[1]}</th>`).join('')}</tr></thead>
+    <tbody>${emptyMsg ? `<tr><td class="txt" colspan="${cols.length}"><div class="empty">${emptyMsg}</div></td></tr>` :
+    sorted.map((r, i) => `<tr ${onClick ? `class="clickrow" data-i="${rows.indexOf(r)}"` : ''}>${cols.map(c => { const v = c[2](r);
+      const txt = c[4] ? c[4](v) : esc(v ?? '–'); const k = c[3] === 'c' ? cls(v) : c[3] === 'txt' ? 'txt' : ''; return `<td class="${k}">${txt}</td>`; }).join('')}</tr>`).join('')}</tbody>`;
+  t.querySelectorAll('th').forEach(th => th.onclick = () => {
+    const k = th.dataset.k; sort.dir = sort.key === k && sort.dir === 'desc' ? 'asc' : 'desc'; sort.key = k;
+    id === 'trades' ? renderTrades() : renderLb();
+  });
+  if (onClick) t.querySelectorAll('tbody tr.clickrow').forEach(tr => tr.onclick = () => onClick(rows[+tr.dataset.i]));
+}
+
+let lbCache = { key: '', rows: [] };
+function renderLb() {
+  const P = R.P, min = Math.max(1, parseInt($('lbmin').value) || 1);
+  const key = JSON.stringify([P, S.lbMode, min]);
+  if (lbCache.key !== key) {
+    const groups = new Map();
+    D.clients.forEach((c, ci) => { const k = S.lbMode === 'client' ? ci : c[1]; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(ci); });
+    const rows = [];
+    for (const [k, cis] of groups) {
+      const set = new Set(cis);
+      const sig = signals(ci => set.has(ci), P);
+      const nb = [...sig.buys.values()].reduce((s, x) => s + x.size, 0);
+      if (nb < min) continue;
+      const a = runAll(sig, P, 1, false), b = runAll(sig, P, 1, true);
+      if (!a.trades.length) continue;
+      rows.push({
+        key: k, name: S.lbMode === 'client' ? D.clients[k][0] : k, type: S.lbMode === 'client' ? D.clients[k][1] : '',
+        signals: nb, trades: a.trades.length, win: a.closed.length ? a.wins / a.closed.length * 100 : null,
+        target: a.target.length, stop: a.stop.length, open: a.open.length,
+        days: a.closedDays.length ? a.closedDays.reduce((s, x) => s + x, 0) / a.closedDays.length : null,
+        pnlA: a.total, peak: a.peakOwn, roc: a.peakOwn ? a.total / a.peakOwn * 100 : null, pnlB: b.total, bench: a.benchPnl,
+      });
+    }
+    lbCache = { key, rows };
+  }
+  $('lb-title').textContent = S.lbMode === 'client' ? 'Same rules applied to every client' : 'Same rules applied to every client type';
+  const cols = [
+    ['name', S.lbMode === 'client' ? 'Client' : 'Client type', r => r.name, 'txt'],
+    ...(S.lbMode === 'client' ? [['type', 'Type', r => r.type, 'txt']] : []),
+    ['signals', 'Block buys', r => r.signals], ['trades', 'Trades', r => r.trades],
+    ['win', 'Win rate', r => r.win, '', v => v == null ? '–' : Math.round(v) + '%'],
+    ['target', 'Target', r => r.target], ['stop', 'Stop', r => r.stop], ['open', 'Open', r => r.open],
+    ['days', 'Avg days', r => r.days, '', v => v == null ? '–' : v.toFixed(0)],
+    ['pnlA', 'Profit · Plan A', r => r.pnlA, 'c', v => inr(v)], ['roc', 'Return on peak money', r => r.roc, 'c', v => pct(v)],
+    ['pnlB', 'Profit · Plan B', r => r.pnlB, 'c', v => inr(v)], ['bench', 'Nifty 500 same money', r => r.bench, 'c', v => inr(v)],
+  ];
+  sortTable('lb', cols, lbCache.rows, S.lbSort, r => {
+    if (S.lbMode === 'client') { setMode('client'); S.clients = new Set([r.key]); }
+    else { setMode('type'); S.types = new Set([r.key]); }
+    drawPickers(); render(); window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, lbCache.rows.length ? '' : 'No client has that many block buys in this period.');
+}
+
+// ── pickers ──
+let buyCount = [];
+function drawPickers() {
+  const q = $('search').value.trim().toLowerCase();
+  const idxs = D.clients.map((c, i) => i).filter(i => buyCount[i] > 0 && (!q || D.clients[i][0].toLowerCase().includes(q) || D.clients[i][2].toLowerCase().includes(q)))
+    .sort((a, b) => (S.clients.has(b) - S.clients.has(a)) || buyCount[b] - buyCount[a]).slice(0, 200);
+  $('client-list').innerHTML = idxs.map(i => `<label><input type="checkbox" data-ci="${i}" ${S.clients.has(i) ? 'checked' : ''}><span>${esc(D.clients[i][0])}<br><span class="hint">${esc(D.clients[i][1])}</span></span><span class="cnt">${buyCount[i]}</span></label>`).join('')
+    || '<div class="empty">No client matches.</div>';
+  $('client-list').querySelectorAll('input').forEach(cb => cb.onchange = () => { const ci = +cb.dataset.ci; cb.checked ? S.clients.add(ci) : S.clients.delete(ci); drawPickers(); render(); });
+  $('chips').innerHTML = [...S.clients].map(ci => `<span class="chip"><span title="${esc(D.clients[ci][0])}">${esc(D.clients[ci][0])}</span><button aria-label="Remove ${esc(D.clients[ci][0])}" data-ci="${ci}">×</button></span>`).join('')
+    + (S.clients.size > 1 ? '<button class="linkbtn" id="clearall">Clear all</button>' : '');
+  $('chips').querySelectorAll('button[data-ci]').forEach(b => b.onclick = () => { S.clients.delete(+b.dataset.ci); drawPickers(); render(); });
+  const ca = $('clearall'); if (ca) ca.onclick = () => { S.clients.clear(); drawPickers(); render(); };
+  const tc = {}; D.clients.forEach((c, i) => tc[c[1]] = (tc[c[1]] || 0) + buyCount[i]);
+  $('type-list').innerHTML = typeNames.map(t => `<label><input type="checkbox" data-t="${esc(t)}" ${S.types.has(t) ? 'checked' : ''}><span>${esc(t)}</span><span class="cnt">${tc[t] || 0}</span></label>`).join('');
+  $('type-list').querySelectorAll('input').forEach(cb => cb.onchange = () => { cb.checked ? S.types.add(cb.dataset.t) : S.types.delete(cb.dataset.t); render(); });
+}
+function setMode(m) {
+  S.mode = m; $('mode-client').setAttribute('aria-pressed', m === 'client'); $('mode-type').setAttribute('aria-pressed', m === 'type');
+  $('client-box').hidden = m !== 'client'; $('type-box').hidden = m !== 'type';
+}
+function seg(a, b, fn) { $(a).onclick = () => { $(a).setAttribute('aria-pressed', true); $(b).setAttribute('aria-pressed', false); fn(true); }; $(b).onclick = () => { $(b).setAttribute('aria-pressed', true); $(a).setAttribute('aria-pressed', false); fn(false); }; }
+
+function init(data) {
+  D = data;
+  buyCount = D.clients.map(() => 0);
+  for (const d of D.deals) if (d[3] === 'B') buyCount[d[2]]++;
+  typeNames = [...new Set(D.clients.map(c => c[1]))].sort();
+  D.clients.forEach((c, i) => { if (/MORGAN STANLEY ASIA.*SINGAPORE/i.test(c[0])) S.clients.add(i); });
+  if (typeNames.includes('Foreign bank / broker (client & arbitrage)')) S.types.add('Foreign bank / broker (client & arbitrage)');
+  const firstDeal = D.days[Math.min(...D.deals.map(d => d[0]))];
+  $('from').value = firstDeal; $('to').value = D.asOf; $('from').min = $('to').min = D.days[0]; $('from').max = $('to').max = D.asOf;
+  $('asof').textContent = `${D.deals.length.toLocaleString('en-IN')} NSE block deals · ${firstDeal} to ${D.asOf} · prices adjusted for splits & bonuses`;
+  $('mode-client').onclick = () => { setMode('client'); render(); };
+  $('mode-type').onclick = () => { setMode('type'); render(); };
+  seg('ch-cash', 'ch-mtf', v => { S.chartMtf = !v; renderChart(); });
+  seg('tl-a', 'tl-b', v => { S.tlPlan = v ? 'A' : 'B'; renderTrades(); });
+  seg('tl-cash', 'tl-mtf', v => { S.tlMtf = !v; renderTrades(); });
+  seg('lb-client', 'lb-type', v => { S.lbMode = v ? 'client' : 'type'; S.lbSort.key = 'pnlA'; renderLb(); });
+  $('search').oninput = drawPickers;
+  let tmr; const deb = () => { clearTimeout(tmr); tmr = setTimeout(render, 150); };
+  ['tp', 'sl', 'amt', 'entry', 'exitmode', 'whole', 'skipint', 'skipboth', 'lev', 'rate', 'cpct', 'cfix', 'from', 'to'].forEach(id => { $(id).oninput = deb; $(id).onchange = deb; });
+  $('lbmin').oninput = () => renderLb();
+  window.addEventListener('resize', () => { if (R) renderChart(); });
+  drawPickers(); render();
+}
+
+fetch('data.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(init)
+  .catch(e => { $('asof').textContent = 'Could not load the deal data (' + e.message + '). Reload the page to try again.'; });
+})();
+</script>
