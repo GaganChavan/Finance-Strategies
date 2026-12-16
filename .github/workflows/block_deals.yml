@@ -6,6 +6,7 @@
 # captures the day. The script adds each date only once, so extra runs never duplicate rows.
 #   13:37 UTC = 19:07 IST (Mon–Fri)   16:37 UTC = 22:07 IST (Mon–Fri)
 #   03:07 UTC = 08:37 IST next morning (Tue–Sat)
+#   03:40 UTC = 09:10 IST and 09:02 UTC = 14:32 IST (Mon–Fri) — just after NSE's two block-deal windows
 # Minutes are deliberately off :00/:30 — GitHub delays or drops scheduled runs at those busy marks.
 #
 # One-time setup: repo Settings → Secrets and variables → Actions → New repository secret
@@ -17,6 +18,8 @@ on:
     - cron: '37 13 * * 1-5'
     - cron: '37 16 * * 1-5'
     - cron: '7 3 * * 2-6'
+    - cron: '40 3 * * 1-5'
+    - cron: '2 9 * * 1-5'
   workflow_dispatch: {}          # "Run workflow" button for a manual run
 
 concurrency:
